@@ -1,1 +1,1 @@
-{"offset": 732596244, "cur": {"REAL": "USD", "DEMO": "USD"}, "pending": {"step": "pips", "pk": "BTC", "a": "DEMO", "lot": 0.1, "h": "S"}}
+{"offset": 732596245, "cur": {"REAL": "USD", "DEMO": "USD"}, "pending": {"step": "profit", "pk": "BTC", "a": "DEMO", "lot": 0.1, "h": "S", "pips": 70.0}}
