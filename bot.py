@@ -12,8 +12,7 @@ HEAD = ["update_id", "waktu", "pair", "akun", "aksi",
 
 PAIRS = {"XAU": ("🟡", "XAUUSD"), "BTC": ("₿", "BTCUSD")}
 AKUN = {"REAL": "🟢", "DEMO": "🔵"}
-AKSI = {"E": ("➕", "ENTRY"), "T": ("🎯", "TP"),
-        "S": ("🛑", "SL"), "B": ("➖", "BE")}
+HASIL = {"T": ("🎯", "TP"), "S": ("🛑", "SL"), "B": ("➖", "BE")}
 CURS = ["USD", "IDR", "CENT"]
 LOTS = ["0.01", "0.02", "0.05", "0.10"]
 MENU_TXT = "📒 Jurnal Trading\nPilih pair & akun:"
@@ -90,17 +89,26 @@ def write_rows(rows):
         w.writerows(rows)
 
 
-def add_row(uid, pk, a, aksi, **x):
+def save_trade(uid, P, pips=None, profit=None):
     rows = read_rows()
-    if any(r.get("update_id") == uid for r in rows):
+    if any(r.get("trade_id") == uid for r in rows):
         return
-    row = {"update_id": uid,
-           "waktu": datetime.now(WIB).isoformat(timespec="seconds"),
-           "pair": PAIRS[pk][1], "akun": a, "aksi": aksi,
-           "cur": S["cur"].get(a, "USD")}
-    row.update(x)
-    rows.append(row)
-    write_rows(rows)
+    now = datetime.now(WIB).isoformat(timespec="seconds")
+    base = {"waktu": now, "pair": PAIRS[P["pk"]][1], "akun": P["a"],
+            "trade_id": uid, "cur": S["cur"][P["a"]]}
+    h = HASIL[P["h"]][1]
+    ent = {**base, "update_id": uid + "e", "aksi": "ENTRY",
+           "lot": fs(P["lot"])}
+    res = {**base, "update_id": uid + "r", "aksi": h}
+    if pips and h in ("TP", "SL"):
+        res["tp_pips" if h == "TP" else "sl_pips"] = fs(abs(pips))
+    if profit is not None:
+        if h == "SL":
+            profit = -abs(profit)
+        elif h == "TP":
+            profit = abs(profit)
+        res["profit"] = fs(profit)
+    write_rows(rows + [ent, res])
 
 
 def start_of(per):
@@ -122,10 +130,12 @@ def period_rows(per):
 def stats(rows, pn, a):
     s = [r for r in rows if r["pair"] == pn and r["akun"] == a]
     c = lambda k: sum(r["aksi"] == k for r in s)
-    ents = [r for r in s if r["aksi"] == "ENTRY"]
-    lot = sum(x for x in (fnum(r.get("lot")) for r in ents) if x)
-    tps = [x for x in (fnum(r.get("tp_pips")) for r in ents) if x]
-    sls = [x for x in (fnum(r.get("sl_pips")) for r in ents) if x]
+    lot = sum(x for x in (fnum(r.get("lot")) for r in s
+                          if r["aksi"] == "ENTRY") if x)
+    tps = [x for x in (fnum(r.get("tp_pips")) for r in s
+                       if r["aksi"] == "TP") if x]
+    sls = [x for x in (fnum(r.get("sl_pips")) for r in s
+                       if r["aksi"] == "SL") if x]
     prof = {}
     for r in s:
         p = fnum(r.get("profit"))
@@ -134,16 +144,6 @@ def stats(rows, pn, a):
             prof[k] = prof.get(k, 0) + p
     return {"e": c("ENTRY"), "tp": c("TP"), "sl": c("SL"), "be": c("BE"),
             "lot": lot, "tp_p": avg(tps), "sl_p": avg(sls), "prof": prof}
-
-
-def open_trades(pk, a):
-    rows = read_rows()
-    closed = {r.get("trade_id") for r in rows
-              if r["aksi"] != "ENTRY" and r.get("trade_id")}
-    return [r for r in rows
-            if r["aksi"] == "ENTRY" and r.get("trade_id")
-            and r["trade_id"] not in closed
-            and r["pair"] == PAIRS[pk][1] and r["akun"] == a]
 
 
 def rekap(per):
@@ -165,19 +165,24 @@ def rekap(per):
             if s["tp_p"] and s["sl_p"]:
                 L.append(f"📏 Rata TP {s['tp_p']:g} | SL {s['sl_p']:g} pips"
                          f" | RR 1:{s['tp_p'] / s['sl_p']:.1f}")
+            elif s["tp_p"] or s["sl_p"]:
+                L.append(f"📏 Rata TP {s['tp_p']:g} | SL {s['sl_p']:g} pips")
             for c, v in s["prof"].items():
                 L.append(f"💰 Profit: {money(v, c)} {c}")
             out.append("\n".join(L))
-    out.append(f"\n📦 TOTAL\n➕ {T['e']} | 🎯 {T['tp']} | "
-               f"🛑 {T['sl']} | ➖ {T['be']}")
+    wr = f"{T['tp'] * 100 / (T['tp'] + T['sl']):.0f}%" \
+        if T["tp"] + T["sl"] else "-"
+    out.append(f"\n📦 TOTAL\n➕ {T['e']} | 🎯 {T['tp']} | 🛑 {T['sl']} | "
+               f"➖ {T['be']}\n🏆 Winrate: {wr}")
     return "\n".join(out)
 
 
-def confirm(pk, a, ak, extra=""):
-    e = stats(period_rows("D")[0], PAIRS[pk][1], a)
-    sym, nama = AKSI[ak]
+def confirm(P, extra=""):
+    e = stats(period_rows("D")[0], PAIRS[P["pk"]][1], P["a"])
+    sym, nama = HASIL[P["h"]]
     now = datetime.now(WIB).strftime("%H:%M:%S")
-    return (f"✅ {label(pk, a)} → {sym} {nama}\n{extra}⏱ {now}\n"
+    return (f"✅ {label(P['pk'], P['a'])}\n"
+            f"⚖️ Lot {P['lot']:g} → {sym} {nama}\n{extra}⏱ {now}\n"
             f"Hari ini: ➕{e['e']} 🎯{e['tp']} 🛑{e['sl']} ➖{e['be']}")
 
 
@@ -195,17 +200,14 @@ def kb_main():
     return {"inline_keyboard": rows}
 
 
-def kb_aksi(pk, a):
-    row = [{"text": f"{s} {n}", "callback_data": f"a:{pk}:{a}:{k}"}
-           for k, (s, n) in AKSI.items()]
-    return {"inline_keyboard": [row[:2], row[2:],
-            [{"text": "⬅️ Kembali", "callback_data": "m"}]]}
-
-
 def kb_cancel(extra=None):
     row = ([extra] if extra else []) + \
           [{"text": "⬅️ Batal", "callback_data": "x"}]
     return {"inline_keyboard": [row]}
+
+
+def kb_skip():
+    return kb_cancel({"text": "⏭ Lewati", "callback_data": "s"})
 
 
 def kb_lot():
@@ -214,12 +216,11 @@ def kb_lot():
             [{"text": "⬅️ Batal", "callback_data": "x"}]]}
 
 
-def kb_pick(ot):
-    rows = [[{"text": f"{r['waktu'][11:16]} | lot {r.get('lot', '')} | "
-                      f"TP{r.get('tp_pips', '')}/SL{r.get('sl_pips', '')}",
-              "callback_data": f"t:{r['trade_id']}"}] for r in ot[-6:]]
-    rows.append([{"text": "⬅️ Batal", "callback_data": "x"}])
-    return {"inline_keyboard": rows}
+def kb_hasil():
+    row = [{"text": f"{s} {n}", "callback_data": f"h:{k}"}
+           for k, (s, n) in HASIL.items()]
+    return {"inline_keyboard": [row,
+            [{"text": "⬅️ Batal", "callback_data": "x"}]]}
 
 
 def kb_cur():
@@ -238,42 +239,44 @@ def cur_text():
             "Berlaku untuk catatan berikutnya.")
 
 
-def head(P):
-    return f"{AKSI[P['ak']][0]} {AKSI[P['ak']][1]} {label(P['pk'], P['a'])}"
+# ---------- langkah input ----------
+def prompt_lot(P):
+    return (f"{label(P['pk'], P['a'])}\nPilih lot atau ketik angka:"), kb_lot()
 
 
-def ask_profit(P, ent):
-    info = ""
-    if ent:
-        info = (f"Trade: lot {ent.get('lot', '')} | TP {ent.get('tp_pips', '')}"
-                f" | SL {ent.get('sl_pips', '')} pips\n")
+def prompt_hasil(P):
+    return (f"{label(P['pk'], P['a'])}\n⚖️ Lot: {P['lot']:g}\n"
+            "Hasil trade?"), kb_hasil()
+
+
+def prompt_pips(P):
+    sym, nama = HASIL[P["h"]]
+    return (f"{label(P['pk'], P['a'])}\n⚖️ Lot {P['lot']:g} → {sym} {nama}\n"
+            f"{nama} berapa pips? Ketik angka, contoh: 30"), kb_skip()
+
+
+def prompt_profit(P):
+    sym, nama = HASIL[P["h"]]
     cur = S["cur"][P["a"]]
-    text = (f"{head(P)}\n{info}Ketik profit dalam {cur} (contoh 12.5).\n"
-            "TP otomatis plus, SL otomatis minus.")
-    skip = {"text": "⏭ Lewati", "callback_data": "s"}
-    return text, kb_cancel(skip)
+    p = f"📏 {P['pips']:g} pips\n" if P.get("pips") else ""
+    note = "\nSL otomatis minus." if P["h"] == "S" else ""
+    return (f"{label(P['pk'], P['a'])}\n⚖️ Lot {P['lot']:g} → {sym} {nama}\n"
+            f"{p}Profit berapa {cur}? Ketik angka, contoh: 12.5{note}"), \
+        kb_skip()
 
 
-# ---------- simpan ----------
-def save_entry(uid, P, tp, sl):
-    add_row(uid, P["pk"], P["a"], "ENTRY", trade_id=uid, lot=fs(P["lot"]),
-            tp_pips=fs(tp), sl_pips=fs(sl))
+def finish(uid, P):
+    save_trade(uid, P, P.get("pips"), P.get("profit"))
     S["pending"] = None
-    send(confirm(P["pk"], P["a"], "E",
-                 f"Lot {P['lot']:g} | TP {tp:g} | SL {sl:g} pips\n"), kb_main())
-
-
-def save_result(uid, P, v):
-    if P["ak"] == "S":
-        v = -abs(v)
-    elif P["ak"] == "T":
-        v = abs(v)
-    add_row(uid, P["pk"], P["a"], AKSI[P["ak"]][1],
-            trade_id=P.get("trade", ""), profit=fs(v))
-    S["pending"] = None
-    c = S["cur"][P["a"]]
-    send(confirm(P["pk"], P["a"], P["ak"],
-                 f"Profit: {money(v, c)} {c}\n"), kb_main())
+    x = ""
+    if P.get("pips"):
+        x += f"📏 {P['pips']:g} pips\n"
+    v = P.get("profit")
+    if v is not None:
+        v = -abs(v) if P["h"] == "S" else abs(v) if P["h"] == "T" else v
+        c = S["cur"][P["a"]]
+        x += f"💰 {money(v, c)} {c}\n"
+    return confirm(P, x)
 
 
 # ---------- pesan teks ----------
@@ -284,19 +287,25 @@ def on_text(uid, t):
         send(MENU_TXT, kb_main())
         return
     v = num(t)
-    if P and P["step"] == "lot" and v and v > 0:
-        P["lot"], P["step"] = v, "pips"
-        send(f"{head(P)}\nLot: {v:g}\nKetik pips TP dan SL, contoh: 30 15",
-             kb_cancel())
-    elif P and P["step"] == "pips":
-        a_ = [num(x) for x in t.split()]
-        if len(a_) == 2 and all(x and x > 0 for x in a_):
-            save_entry(uid, P, a_[0], a_[1])
+    st = P["step"] if P else ""
+    if st == "lot":
+        if v and v > 0:
+            P["lot"], P["step"] = v, "hasil"
+            send(*prompt_hasil(P))
         else:
-            send("Format salah. Contoh: 30 15 (TP 30 pips, SL 15 pips)",
-                 kb_cancel())
-    elif P and P["step"] == "profit" and v is not None:
-        save_result(uid, P, v)
+            send("Ketik angka lot, contoh: 0.05", kb_cancel())
+    elif st == "pips":
+        if v is not None:
+            P["pips"], P["step"] = abs(v), "profit"
+            send(*prompt_profit(P))
+        else:
+            send("Ketik angka pips, contoh: 30", kb_skip())
+    elif st == "profit":
+        if v is not None:
+            P["profit"] = v
+            send(finish(uid, P), kb_main())
+        else:
+            send("Ketik angka profit, contoh: 12.5", kb_skip())
     elif P:
         send("Ikuti langkah di atas, atau tekan Batal.", kb_cancel())
     else:
@@ -312,45 +321,31 @@ def on_button(uid, cb):
     notif, text, kb = "", MENU_TXT, kb_main()
 
     if k == "p":
-        S["pending"] = None
-        text, kb = f"{label(d[1], d[2])}\nPilih aksi:", kb_aksi(d[1], d[2])
-
-    elif k == "a":
-        _, pk, a, ak = d
-        if ak == "E":
-            S["pending"] = {"step": "lot", "pk": pk, "a": a, "ak": "E"}
-            text = f"➕ Entry {label(pk, a)}\nPilih lot atau ketik angka:"
-            kb = kb_lot()
-        else:
-            ot = open_trades(pk, a)
-            base = {"pk": pk, "a": a, "ak": ak}
-            if len(ot) > 1:
-                S["pending"] = {**base, "step": "pick"}
-                text = f"{AKSI[ak][0]} {AKSI[ak][1]} {label(pk, a)}\nPilih trade:"
-                kb = kb_pick(ot)
-            else:
-                S["pending"] = {**base, "step": "profit",
-                                "trade": ot[0]["trade_id"] if ot else ""}
-                text, kb = ask_profit(S["pending"], ot[0] if ot else None)
+        S["pending"] = P = {"step": "lot", "pk": d[1], "a": d[2]}
+        text, kb = prompt_lot(P)
 
     elif k == "l" and P and P["step"] == "lot":
-        P["lot"], P["step"] = float(d[1]), "pips"
-        text = f"{head(P)}\nLot: {d[1]}\nKetik pips TP dan SL, contoh: 30 15"
-        kb = kb_cancel()
+        P["lot"], P["step"] = float(d[1]), "hasil"
+        text, kb = prompt_hasil(P)
 
-    elif k == "t" and P and P["step"] == "pick":
-        P["trade"], P["step"] = d[1], "profit"
-        ent = [r for r in read_rows()
-               if r.get("trade_id") == d[1] and r["aksi"] == "ENTRY"]
-        text, kb = ask_profit(P, ent[0] if ent else None)
+    elif k == "h" and P and P["step"] == "hasil":
+        P["h"] = d[1]
+        if d[1] == "B":
+            P["step"] = "profit"
+            text, kb = prompt_profit(P)
+        else:
+            P["step"] = "pips"
+            text, kb = prompt_pips(P)
+
+    elif k == "s" and P and P["step"] == "pips":
+        P["pips"], P["step"] = None, "profit"
+        text, kb = prompt_profit(P)
 
     elif k == "s" and P and P["step"] == "profit":
-        add_row(uid, P["pk"], P["a"], AKSI[P["ak"]][1],
-                trade_id=P.get("trade", ""))
-        text = confirm(P["pk"], P["a"], P["ak"])
-        S["pending"], notif = None, "Tercatat"
+        P["profit"] = None
+        text, kb, notif = finish(uid, P), kb_main(), "Tercatat"
 
-    elif k in ("l", "t", "s"):
+    elif k in ("l", "h", "s"):
         notif = "Sesi habis, ulangi dari menu"
 
     elif k == "r":
@@ -359,9 +354,16 @@ def on_button(uid, cb):
     elif k == "u":
         rows = read_rows()
         if rows:
-            r = rows.pop()
+            tid = rows[-1].get("trade_id")
+            if tid:
+                rem = [r for r in rows if r.get("trade_id") == tid]
+                rows = [r for r in rows if r.get("trade_id") != tid]
+            else:
+                rem = [rows.pop()]
             write_rows(rows)
-            text = f"↩️ Dihapus: {r['pair']} {r['akun']} {r['aksi']}\n\n{MENU_TXT}"
+            r = rem[-1]
+            text = (f"↩️ Dihapus: {r['pair']} {r['akun']} {r['aksi']}"
+                    f"\n\n{MENU_TXT}")
             notif = "↩️ Dihapus"
         else:
             notif = "Data kosong"
@@ -372,8 +374,9 @@ def on_button(uid, cb):
             notif = f"✅ {d[1]}: {d[2]}"
         text, kb = cur_text(), kb_cur()
 
-    elif k == "x":
-        S["pending"], notif = None, "Dibatalkan"
+    elif k in ("x", "m"):
+        S["pending"] = None
+        notif = "Dibatalkan" if k == "x" else ""
 
     api("answerCallbackQuery", callback_query_id=cb["id"], text=notif)
     api("editMessageText", chat_id=CHAT_ID, message_id=mid,
