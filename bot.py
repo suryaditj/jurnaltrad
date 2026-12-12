@@ -186,51 +186,172 @@ def confirm(P, extra=""):
             f"Hari ini: ➕{e['e']} 🎯{e['tp']} 🛑{e['sl']} ➖{e['be']}")
 
 
+# ---------- edit / hapus: data ----------
+def groups(rows):
+    g = {}
+    for r in rows:
+        g.setdefault(r.get("trade_id") or r.get("update_id"), []).append(r)
+    return list(g.items())
+
+
+def parts(grp):
+    ent = next((r for r in grp if r["aksi"] == "ENTRY"), None)
+    res = next((r for r in grp if r["aksi"] != "ENTRY"), None)
+    return ent, res
+
+
+def summary(grp):
+    ent, res = parts(grp)
+    b = res or ent
+    s = f"{b['waktu'][5:16].replace('T', ' ')} {b['pair'][:3]} {b['akun'][0]}"
+    if ent and ent.get("lot"):
+        s += f" {ent['lot']}L"
+    s += f" {res['aksi']}" if res else " (entry)"
+    if res and res.get("profit"):
+        s += f" {res['profit']}"
+    return s
+
+
+def detail_text(key):
+    grp = dict(groups(read_rows())).get(key)
+    if not grp:
+        return None
+    ent, res = parts(grp)
+    b = ent or res
+    L = [f"📝 {b['pair']} {AKUN.get(b['akun'], '')} {b['akun']}",
+         f"⏱ {b['waktu'][:16].replace('T', ' ')}"]
+    if ent and ent.get("lot"):
+        L.append(f"⚖️ Lot: {ent['lot']}")
+    if res:
+        sym = {"TP": "🎯", "SL": "🛑", "BE": "➖"}.get(res["aksi"], "")
+        L.append(f"Hasil: {sym} {res['aksi']}")
+        pips = res.get("tp_pips") or res.get("sl_pips")
+        if pips:
+            L.append(f"📏 Pips: {pips}")
+        if res.get("profit"):
+            L.append(f"💰 Profit: {res['profit']} {res.get('cur') or 'USD'}")
+    return "\n".join(L)
+
+
+def apply_edit(key, field, v=None, h=None):
+    rows = read_rows()
+    grp = dict(groups(rows)).get(key)
+    if not grp:
+        return "Data tidak ditemukan"
+    ent, res = parts(grp)
+    if field == "lot":
+        if not ent:
+            return "Data ini tidak punya lot"
+        ent["lot"] = fs(v)
+    elif field == "pips":
+        if not res or res["aksi"] not in ("TP", "SL"):
+            return "BE atau data tanpa hasil tidak punya pips"
+        res["tp_pips" if res["aksi"] == "TP" else "sl_pips"] = fs(abs(v))
+    elif field == "profit":
+        if not res:
+            return "Belum ada hasil"
+        a = res["aksi"]
+        res["profit"] = fs(-abs(v) if a == "SL" else abs(v) if a == "TP" else v)
+    elif field == "hasil":
+        if not res:
+            return "Belum ada hasil"
+        new = HASIL[h][1]
+        pips = res.get("tp_pips") or res.get("sl_pips")
+        res["tp_pips"] = res["sl_pips"] = ""
+        if pips and new in ("TP", "SL"):
+            res["tp_pips" if new == "TP" else "sl_pips"] = pips
+        res["aksi"] = new
+        p = fnum(res.get("profit"))
+        if p is not None:
+            res["profit"] = fs(-abs(p) if new == "SL"
+                               else abs(p) if new == "TP" else p)
+    write_rows(rows)
+    return None
+
+
+def after_edit(key, err):
+    t = detail_text(key) or ""
+    return (f"⚠️ {err}\n\n{t}" if err else f"✅ Diubah\n\n{t}"), kb_detail(key)
+
+
+def list_text():
+    if not read_rows():
+        return "Belum ada data."
+    return "✏️ Edit / 🗑 Hapus\nPilih trade (8 terbaru):"
+
+
 # ---------- tombol ----------
+def b(t, d):
+    return {"text": t, "callback_data": d}
+
+
 def kb_main():
     rows = []
     for pk, (ps, pn) in PAIRS.items():
-        rows.append([{"text": f"{ps} {pn} {AKUN[a]} {a}",
-                      "callback_data": f"p:{pk}:{a}"} for a in AKUN])
-    rows.append([{"text": "📅 Hari", "callback_data": "r:D"},
-                 {"text": "🗓 Minggu", "callback_data": "r:W"},
-                 {"text": "📆 Bulan", "callback_data": "r:M"}])
-    rows.append([{"text": "↩️ Undo", "callback_data": "u"},
-                 {"text": "⚙️ Mata uang", "callback_data": "c"}])
+        rows.append([b(f"{ps} {pn} {AKUN[a]} {a}", f"p:{pk}:{a}")
+                     for a in AKUN])
+    rows.append([b("📅 Hari", "r:D"), b("🗓 Minggu", "r:W"),
+                 b("📆 Bulan", "r:M")])
+    rows.append([b("↩️ Undo", "u"), b("⚙️ Mata uang", "c")])
+    rows.append([b("✏️ Edit / 🗑 Hapus", "e")])
     return {"inline_keyboard": rows}
 
 
 def kb_cancel(extra=None):
-    row = ([extra] if extra else []) + \
-          [{"text": "⬅️ Batal", "callback_data": "x"}]
+    row = ([extra] if extra else []) + [b("⬅️ Batal", "x")]
     return {"inline_keyboard": [row]}
 
 
 def kb_skip():
-    return kb_cancel({"text": "⏭ Lewati", "callback_data": "s"})
+    return kb_cancel(b("⏭ Lewati", "s"))
 
 
 def kb_lot():
-    row = [{"text": x, "callback_data": f"l:{x}"} for x in LOTS]
-    return {"inline_keyboard": [row,
-            [{"text": "⬅️ Batal", "callback_data": "x"}]]}
+    return {"inline_keyboard": [[b(x, f"l:{x}") for x in LOTS],
+                                [b("⬅️ Batal", "x")]]}
 
 
 def kb_hasil():
-    row = [{"text": f"{s} {n}", "callback_data": f"h:{k}"}
-           for k, (s, n) in HASIL.items()]
-    return {"inline_keyboard": [row,
-            [{"text": "⬅️ Batal", "callback_data": "x"}]]}
+    return {"inline_keyboard": [
+        [b(f"{s} {n}", f"h:{k}") for k, (s, n) in HASIL.items()],
+        [b("⬅️ Batal", "x")]]}
 
 
 def kb_cur():
     rows = []
     for a, sym in AKUN.items():
-        rows.append([{"text": f"{sym} {a}", "callback_data": "c"}] +
-                    [{"text": ("✓ " if S["cur"][a] == c else "") + c,
-                      "callback_data": f"c:{a}:{c}"} for c in CURS])
-    rows.append([{"text": "⬅️ Kembali", "callback_data": "m"}])
+        rows.append([b(f"{sym} {a}", "c")] +
+                    [b(("✓ " if S["cur"][a] == c else "") + c, f"c:{a}:{c}")
+                     for c in CURS])
+    rows.append([b("⬅️ Kembali", "m")])
     return {"inline_keyboard": rows}
+
+
+def kb_list():
+    gs = groups(read_rows())[-8:][::-1]
+    rows = [[b(summary(g), f"v:{k}")] for k, g in gs]
+    rows.append([b("⬅️ Kembali", "m")])
+    return {"inline_keyboard": rows}
+
+
+def kb_detail(key):
+    return {"inline_keyboard": [
+        [b("✏️ Lot", f"f:{key}:lot"), b("✏️ Pips", f"f:{key}:pips"),
+         b("✏️ Profit", f"f:{key}:profit")],
+        [b("🔁 Ganti hasil", f"f:{key}:hasil")],
+        [b("🗑 Hapus", f"d:{key}")],
+        [b("⬅️ Kembali", "e")]]}
+
+
+def kb_ganti(key):
+    return {"inline_keyboard": [
+        [b(f"{s} {n}", f"g:{key}:{k}") for k, (s, n) in HASIL.items()],
+        [b("⬅️ Kembali", f"v:{key}")]]}
+
+
+def kb_hapus(key):
+    return {"inline_keyboard": [[b("🗑 Ya, hapus", f"dd:{key}"),
+                                 b("⬅️ Batal", f"v:{key}")]]}
 
 
 def cur_text():
@@ -263,6 +384,15 @@ def prompt_profit(P):
     return (f"{label(P['pk'], P['a'])}\n⚖️ Lot {P['lot']:g} → {sym} {nama}\n"
             f"{p}Profit berapa {cur}? Ketik angka, contoh: 12.5{note}"), \
         kb_skip()
+
+
+def prompt_edit(fld):
+    if fld == "lot":
+        return "Ketik lot baru atau pilih:", kb_lot()
+    if fld == "pips":
+        return "Ketik pips baru, contoh: 30", kb_cancel()
+    return ("Ketik profit baru, contoh: 12.5\n"
+            "TP otomatis plus, SL otomatis minus."), kb_cancel()
 
 
 def finish(uid, P):
@@ -306,6 +436,13 @@ def on_text(uid, t):
             send(finish(uid, P), kb_main())
         else:
             send("Ketik angka profit, contoh: 12.5", kb_skip())
+    elif st in ("elot", "epips", "eprofit"):
+        if v is not None and (v > 0 or st != "elot"):
+            err = apply_edit(P["key"], st[1:], v)
+            S["pending"] = None
+            send(*after_edit(P["key"], err))
+        else:
+            send("Ketik angka yang benar.", kb_cancel())
     elif P:
         send("Ikuti langkah di atas, atau tekan Batal.", kb_cancel())
     else:
@@ -327,6 +464,12 @@ def on_button(uid, cb):
     elif k == "l" and P and P["step"] == "lot":
         P["lot"], P["step"] = float(d[1]), "hasil"
         text, kb = prompt_hasil(P)
+
+    elif k == "l" and P and P["step"] == "elot":
+        key = P["key"]
+        err = apply_edit(key, "lot", float(d[1]))
+        S["pending"] = None
+        text, kb = after_edit(key, err)
 
     elif k == "h" and P and P["step"] == "hasil":
         P["h"] = d[1]
@@ -373,6 +516,41 @@ def on_button(uid, cb):
             S["cur"][d[1]] = d[2]
             notif = f"✅ {d[1]}: {d[2]}"
         text, kb = cur_text(), kb_cur()
+
+    elif k == "e":
+        S["pending"] = None
+        text, kb = list_text(), kb_list()
+
+    elif k == "v":
+        S["pending"] = None
+        t = detail_text(d[1])
+        if t:
+            text, kb = t, kb_detail(d[1])
+        else:
+            text, kb, notif = list_text(), kb_list(), "Data tidak ditemukan"
+
+    elif k == "f":
+        key, fld = d[1], d[2]
+        if fld == "hasil":
+            text, kb = "Pilih hasil baru:", kb_ganti(key)
+        else:
+            S["pending"] = {"step": "e" + fld, "key": key}
+            text, kb = prompt_edit(fld)
+
+    elif k == "g":
+        err = apply_edit(d[1], "hasil", h=d[2])
+        text, kb = after_edit(d[1], err)
+        notif = err or "✅ Diubah"
+
+    elif k == "d":
+        t = detail_text(d[1]) or ""
+        text, kb = f"🗑 Hapus trade ini?\n\n{t}", kb_hapus(d[1])
+
+    elif k == "dd":
+        rows = [r for r in read_rows()
+                if (r.get("trade_id") or r.get("update_id")) != d[1]]
+        write_rows(rows)
+        text, kb, notif = list_text(), kb_list(), "🗑 Terhapus"
 
     elif k in ("x", "m"):
         S["pending"] = None
